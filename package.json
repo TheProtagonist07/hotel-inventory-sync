@@ -1,0 +1,19 @@
+{
+  "name": "hotel-inventory-sync",
+  "version": "1.0.0",
+  "description": "n8n workflow that keeps Airtable room inventory in sync with confirmed hotel bookings, with a mock booking API and end-to-end tests.",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "setup": "node --env-file=.env scripts/setup-airtable.js",
+    "reset": "node --env-file=.env scripts/reset-inventory.js",
+    "build:workflow": "node scripts/build-workflow.js",
+    "n8n:up": "docker compose --env-file .env up -d",
+    "n8n:setup": "sh scripts/n8n-setup.sh",
+    "n8n:down": "docker compose down",
+    "api": "node --env-file=.env src/booking-api.js",
+    "test": "node --test test/validate.test.js",
+    "test:e2e": "node --env-file=.env --test --test-concurrency=1 test/e2e.test.js"
+  }
+}

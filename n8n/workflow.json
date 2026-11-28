@@ -1,0 +1,654 @@
+{
+  "id": "hotelInventory01",
+  "name": "Hotel booking → Airtable room inventory sync",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "booking",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Booking webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "6f1c3a52-7d1e-4b8a-9a0e-2f4c8b9d1e01",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "hotelWebhook0001",
+          "name": "Booking webhook secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Booking payload validation and normalisation.\n//\n// This file is the single source of truth for the \"Validate booking\" Code node:\n// scripts/build-workflow.js copies the body of validateBooking() into the n8n\n// workflow, so the same logic is unit-tested here and runs inside n8n.\n\n/**\n * Turn a room type into a stable match key: trims, collapses inner spaces,\n * lower-cases. \"  Deluxe   King \" and \"deluxe king\" both become \"deluxe king\".\n */\nfunction roomTypeKey(value) {\n  return String(value ?? '').trim().replace(/\\s+/g, ' ').toLowerCase();\n}\n\n/**\n * Validate one booking webhook body.\n * Accepts the field names from the client brief in either \"Title Case\" or camelCase.\n * Returns { valid: true, booking } or { valid: false, errors: [...] }.\n */\nfunction validateBooking(body) {\n  const pick = (...keys) => {\n    for (const k of keys) if (body && body[k] !== undefined && body[k] !== null) return body[k];\n    return undefined;\n  };\n\n  const errors = [];\n  const bookingId = String(pick('Booking ID', 'bookingId', 'booking_id') ?? '').trim();\n  const roomType = String(pick('Room Type', 'roomType', 'room_type') ?? '').trim();\n  const roomsRaw = pick('Rooms Booked', 'roomsBooked', 'rooms_booked');\n  const status = String(pick('Status', 'status') ?? '').trim();\n  const bookingDate = pick('Booking Date', 'bookingDate', 'booking_date');\n\n  if (!bookingId) errors.push('Booking ID is required');\n  if (!roomType) errors.push('Room Type is required');\n  if (!status) errors.push('Status is required');\n\n  const roomsBooked = Number(roomsRaw);\n  if (roomsRaw === undefined || roomsRaw === '') errors.push('Rooms Booked is required');\n  else if (!Number.isInteger(roomsBooked) || roomsBooked <= 0) errors.push('Rooms Booked must be a positive whole number');\n\n  if (bookingDate !== undefined && Number.isNaN(Date.parse(bookingDate))) errors.push('Booking Date is not a valid date');\n\n  if (errors.length) return { valid: false, errors };\n\n  return {\n    valid: true,\n    booking: {\n      bookingId,\n      roomType,\n      roomTypeKey: roomTypeKey(roomType),\n      roomsBooked,\n      status,\n      isConfirmed: status.toLowerCase() === 'confirmed',\n      bookingDate: bookingDate ?? null,\n    },\n  };\n}\n\n/** Escape a value for use inside a double-quoted Airtable formula string. */\nfunction airtableString(value) {\n  return '\"' + String(value).replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"') + '\"';\n}\n\n\n// n8n: one booking per webhook call.\nconst body = $input.first().json.body ?? {};\nconst result = validateBooking(body);\nreturn [{ json: result.valid\n  ? { valid: true, ...result.booking, formulaBookingId: airtableString(result.booking.bookingId), formulaRoomKey: airtableString(result.booking.roomTypeKey) }\n  : { valid: false, errors: result.errors } }];"
+      },
+      "name": "Validate booking",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "valid-payload-",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Valid payload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { httpStatus: 400, result: 'rejected_invalid_payload', errors: $json.errors } }];"
+      },
+      "name": "Reject: invalid payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "status-is-confirmed-",
+              "leftValue": "={{ $json.isConfirmed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Status is Confirmed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        780,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { httpStatus: 200, result: 'ignored_not_confirmed', bookingId: $('Validate booking').first().json.bookingId ?? null, status: $('Validate booking').first().json.status } }];"
+      },
+      "name": "Ignore: not confirmed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.airtable.com/v0/{{ $env.AIRTABLE_BASE_ID }}/Processed%20Bookings",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filterByFormula",
+              "value": "={{ '{Booking ID} = ' + $('Validate booking').first().json.formulaBookingId }}"
+            },
+            {
+              "name": "maxRecords",
+              "value": "1"
+            }
+          ]
+        }
+      },
+      "name": "Find processed booking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        0
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "hotelAirtable001",
+          "name": "Airtable (hotel demo)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "already-processed-",
+              "leftValue": "={{ $json.records.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Already processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { httpStatus: 200, result: 'skipped_duplicate', bookingId: $('Validate booking').first().json.bookingId ?? null } }];"
+      },
+      "name": "Skip: duplicate webhook",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.airtable.com/v0/{{ $env.AIRTABLE_BASE_ID }}/Room%20Stock",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filterByFormula",
+              "value": "={{ 'LOWER(TRIM({Room Type})) = ' + $('Validate booking').first().json.formulaRoomKey }}"
+            },
+            {
+              "name": "maxRecords",
+              "value": "1"
+            }
+          ]
+        }
+      },
+      "name": "Find room type",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        200
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "hotelAirtable001",
+          "name": "Airtable (hotel demo)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "room-type-found-",
+              "leftValue": "={{ $json.records.length === 1 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Room type found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1820,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { httpStatus: 422, result: 'rejected_unknown_room_type', bookingId: $('Validate booking').first().json.bookingId ?? null, roomType: $('Validate booking').first().json.roomType } }];"
+      },
+      "name": "Reject: unknown room type",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "enough-rooms-",
+              "leftValue": "={{ Number($json.records[0].fields['Available Rooms'] ?? 0) >= $('Validate booking').first().json.roomsBooked }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Enough rooms?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2080,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { httpStatus: 409, result: 'rejected_insufficient_inventory', bookingId: $('Validate booking').first().json.bookingId ?? null, available: Number($('Find room type').first().json.records[0].fields['Available Rooms'] ?? 0), requested: $('Validate booking').first().json.roomsBooked } }];"
+      },
+      "name": "Reject: not enough rooms",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2340,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.airtable.com/v0/{{ $env.AIRTABLE_BASE_ID }}/Room%20Stock/{{ $('Find room type').first().json.records[0].id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ fields: { 'Available Rooms': Number($('Find room type').first().json.records[0].fields['Available Rooms'] ?? 0) - $('Validate booking').first().json.roomsBooked, 'Last Updated': $now.toISO() } }) }}"
+      },
+      "name": "Deduct rooms",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2340,
+        -200
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "hotelAirtable001",
+          "name": "Airtable (hotel demo)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.airtable.com/v0/{{ $env.AIRTABLE_BASE_ID }}/Processed%20Bookings",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ fields: { 'Booking ID': $('Validate booking').first().json.bookingId, 'Room Type': $('Find room type').first().json.records[0].fields['Room Type'], 'Rooms Booked': $('Validate booking').first().json.roomsBooked, 'Booking Date': $('Validate booking').first().json.bookingDate ?? '', 'Processed At': $now.toISO() } }) }}"
+      },
+      "name": "Log processed booking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2600,
+        -200
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "hotelAirtable001",
+          "name": "Airtable (hotel demo)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { httpStatus: 200, result: 'deducted', bookingId: $('Validate booking').first().json.bookingId ?? null, roomType: $('Deduct rooms').first().json.fields['Room Type'], availableRooms: $('Deduct rooms').first().json.fields['Available Rooms'] } }];"
+      },
+      "name": "Done: rooms deducted",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus }}"
+        }
+      },
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3120,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Booking webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate booking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate booking": {
+      "main": [
+        [
+          {
+            "node": "Valid payload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid payload?": {
+      "main": [
+        [
+          {
+            "node": "Status is Confirmed?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject: invalid payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status is Confirmed?": {
+      "main": [
+        [
+          {
+            "node": "Find processed booking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore: not confirmed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find processed booking": {
+      "main": [
+        [
+          {
+            "node": "Already processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already processed?": {
+      "main": [
+        [
+          {
+            "node": "Skip: duplicate webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find room type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find room type": {
+      "main": [
+        [
+          {
+            "node": "Room type found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Room type found?": {
+      "main": [
+        [
+          {
+            "node": "Enough rooms?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject: unknown room type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enough rooms?": {
+      "main": [
+        [
+          {
+            "node": "Deduct rooms",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject: not enough rooms",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduct rooms": {
+      "main": [
+        [
+          {
+            "node": "Log processed booking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log processed booking": {
+      "main": [
+        [
+          {
+            "node": "Done: rooms deducted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reject: invalid payload": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ignore: not confirmed": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip: duplicate webhook": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reject: unknown room type": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reject: not enough rooms": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Done: rooms deducted": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

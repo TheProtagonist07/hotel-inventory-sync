@@ -1,0 +1,21 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.49.8
+    ports:
+      - "5678:5678"
+    environment:
+      - GENERIC_TIMEZONE=UTC
+      - N8N_SECURE_COOKIE=false
+      # One production execution at a time. Two bookings arriving in the same
+      # second are queued instead of both reading the same "Available Rooms"
+      # value and overwriting each other (Airtable has no transactions).
+      - N8N_CONCURRENCY_PRODUCTION_LIMIT=1
+      # The workflow reads the (non-secret) Airtable base ID from the environment.
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - AIRTABLE_BASE_ID=${AIRTABLE_BASE_ID}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n:/workflows:ro
+
+volumes:
+  n8n_data:
